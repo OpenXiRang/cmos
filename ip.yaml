@@ -1,0 +1,57 @@
+name: cmos
+version: 0.1.0
+spec: '0.3'
+kind: ip
+lang: bsv
+identity:
+  slug: cmos-xirang-bsv
+  display_name: MC146818 RTC and CMOS NVRAM
+  summary: MC146818 compatible real-time clock, alarm comparator, BCD/binary calendar, and parameterized CMOS NVRAM bank.
+  category: timer
+  subcategories:
+  - rtc
+  - cmos
+  ip_family: cmos
+  integration_profile:
+  - apb4-slave
+  maturity: simulated
+contract:
+  version: 1
+  ctrl:
+    shape: flat
+    aw: 8
+    dw: 32
+  irq:
+  - name: irq
+    kind: level
+params:
+  nvramBytes:
+    type: int
+    default: 64
+    range:
+    - 32
+    - 128
+    desc: Total addressable CMOS RTC + NVRAM byte capacity
+features:
+  bcd:
+    type: bool
+    default: true
+    desc: Default calendar encoding to BCD (REG_B DM=0) when true
+test:
+  extra:
+  - nvramBytes: 128
+    bcd: true
+  - nvramBytes: 32
+    bcd: false
+emit:
+- kind: bsv
+  package: Cmos
+  module: mkCmos
+  config_type: CmosCfg
+  interface: CmosIfc
+  ctrl: regs
+- kind: verilog-flat
+  bus: apb4
+deps:
+  hwcore: ^0.1
+  amba: ^0.1

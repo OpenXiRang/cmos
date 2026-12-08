@@ -1,0 +1,45 @@
+ip: cmos
+contract: { aw: 8, dw: 32 }
+base: 0x00000070
+size: 0x100
+regs:
+  - name: index
+    offset: 0x00
+    desc: CMOS register index selector (bits 6:0)
+    fields: [{ name: val, bits: "7:0", sw: rw, hw: r, reset: 0 }]
+  - name: data_wr
+    offset: 0x04
+    desc: CMOS indexed byte write port (read returns addressed CMOS byte)
+    fields: [{ name: val, bits: "7:0", sw: w, hw: na, reset: 0 }]
+  - name: data_rd
+    offset: 0x08
+    desc: Current addressed CMOS byte readback
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: sec
+    offset: 0x10
+    desc: Current RTC seconds
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: min
+    offset: 0x14
+    desc: Current RTC minutes
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: reg_c
+    offset: 0x18
+    desc: Status register C (bit7 IRQF, bit5 AF)
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: tick_div
+    offset: 0x20
+    desc: Cycles per RTC 1-second tick step (0 uses default 8 cycles)
+    fields: [{ name: val, width: 32, sw: rw, hw: r, reset: 8 }]
+  - name: arch_id
+    offset: 0xF4
+    desc: Architecture identifier
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: cap
+    offset: 0xF8
+    desc: Hardware capability mask
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: version
+    offset: 0xFC
+    desc: IP version identifier
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
