@@ -2,7 +2,7 @@ name: cmos
 version: 0.1.0
 spec: '0.3'
 kind: ip
-lang: bsv
+lang: bh
 identity:
   slug: cmos-xirang-bsv
   display_name: MC146818 RTC and CMOS NVRAM

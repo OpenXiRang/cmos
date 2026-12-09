@@ -1,0 +1,162 @@
+package Cmos(
+  CmosCfg(..),
+  CmosIfc(..),
+  mkCmos
+) where
+
+import qualified Vector
+import ConfigReg
+import RegIf
+import CmosRegs
+
+struct CmosCfg =
+  bcd :: Bool
+
+interface (CmosIfc :: # -> # -> # -> *) aw dw nvramBytes =
+  regs :: RegIf aw dw
+  irq  :: Bool {-# always_ready #-}
+
+incRtcField :: Bit 8 -> Bit 8 -> Bool -> Bit 8
+incRtcField v limit isBcd =
+  if not isBcd then
+    if v >= limit then 0x00 else v + 1
+  else
+    let lo :: Bit 4 = v[3:0]
+        hi :: Bit 4 = v[7:4]
+    in if v >= limit then 0x00
+       else if lo >= 9 then (hi + 1) ++ (0 :: Bit 4)
+       else hi ++ (lo + 1)
+
+mkCRegPair :: (IsModule m c, Bits a sa) => a -> m (Reg a, Reg a)
+mkCRegPair v = do
+  arr :: Array (Reg a) <- mkCReg 2 v
+  return (primSelectFn noPosition arr 0, primSelectFn noPosition arr 1)
+
+mkCmos :: (IsModule m c, Mul (TDiv dw 8) 8 dw, Add _a 8 aw, Add _w0 8 dw, Add _w1 32 dw, Add _idx (TLog nvramBytes) 32) =>
+          CmosCfg -> m (CmosIfc aw dw nvramBytes)
+mkCmos cfg =
+  module
+    r :: CmosRegsIfc aw dw <- liftModule mkCmosRegs
+
+    let nBytes :: Integer = valueOf nvramBytes
+        nb16   :: Bit 16 = fromInteger nBytes
+
+    nvram :: Vector.Vector nvramBytes (Reg (Bit 8)) <- Vector.replicateM (mkConfigReg 0)
+
+    secR   :: Reg (Bit 8)  <- mkConfigReg 0
+    secAlm :: Reg (Bit 8)  <- mkConfigReg 0xFF
+    minR   :: Reg (Bit 8)  <- mkConfigReg 0
+    minAlm :: Reg (Bit 8)  <- mkConfigReg 0xFF
+    hrR    :: Reg (Bit 8)  <- mkConfigReg 0
+    hrAlm  :: Reg (Bit 8)  <- mkConfigReg 0xFF
+    regAR  :: Reg (Bit 8)  <- mkConfigReg 0x26
+    regBR  :: Reg (Bit 8)  <- mkConfigReg (if cfg.bcd then 0x02 else 0x06)
+    regCR  :: Reg (Bit 8)  <- mkConfigReg 0
+    cntR   :: Reg (Bit 32) <- mkConfigReg 0
+
+    (wrP0, wrP1)     <- mkCRegPair False
+    (wrIdx0, wrIdx1) <- mkCRegPair (0 :: Bit 7)
+    (wrVal0, wrVal1) <- mkCRegPair (0 :: Bit 8)
+    (clrP0, clrP1)   <- mkCRegPair False
+
+    let idx7 :: Bit 7 = r.index[6:0]
+        readCmos :: Bit 7 -> Bit 8
+        readCmos a = case a of
+          0x00 -> secR
+          0x01 -> secAlm
+          0x02 -> minR
+          0x03 -> minAlm
+          0x04 -> hrR
+          0x05 -> hrAlm
+          0x0A -> regAR
+          0x0B -> regBR
+          0x0C -> regCR
+          0x0D -> 0x80
+          _ ->
+            let a32 :: Bit 32 = zeroExtend a
+                nvIdx :: Bit (TLog nvramBytes) = truncate a32
+            in if a32 < fromInteger nBytes then readReg (Vector.select nvram nvIdx) else 0x00
+        curVal :: Bit 8 = readCmos idx7
+        rf :: RegIf aw dw =
+          interface RegIf
+            access req = do
+              let a :: Bit 8 = truncate req.addr
+              if a == 0x04 then
+                if not req.write then do
+                  if idx7 == 0x0C then clrP1 := True else noAction
+                  return (RegRsp { rdata = zeroExtend curVal; err = False })
+                else do
+                  wrP1   := True
+                  wrIdx1 := idx7
+                  wrVal1 := truncate req.wdata
+                  r.regs.access req
+              else
+                r.regs.access req
+
+    rules
+      {-# ASSERT fire when enabled #-}
+      {-# ASSERT no implicit conditions #-}
+      "drive_regs": when True ==> action
+        r.arch_id_in 0x06000058
+        r.cap_in ((0 :: Bit 15) ++ pack cfg.bcd ++ nb16)
+        r.version_in 0x00010000
+        r.data_rd_in ((0 :: Bit 24) ++ curVal)
+        r.sec_in ((0 :: Bit 24) ++ secR)
+        r.min_in ((0 :: Bit 24) ++ minR)
+        r.reg_c_in ((0 :: Bit 24) ++ regCR)
+
+      "step_rtc": when True ==> action
+        let isBcd  :: Bool = regBR[2:2] == 0
+            divTop :: Bit 32 = if r.tick_div == 0 then 8 else r.tick_div
+            baseC0 :: Bit 8 = if clrP0 then 0x00 else regCR
+            nxC1   :: Bit 8 =
+              if wrP0 || regBR[7:7] == 1 || cntR + 1 < divTop then baseC0
+              else
+                let lim59 :: Bit 8 = if isBcd then 0x59 else 59
+                    lim23 :: Bit 8 = if isBcd then 0x23 else 23
+                    nxSec :: Bit 8 = incRtcField secR lim59 isBcd
+                    nxMin :: Bit 8 = if nxSec == 0 then incRtcField minR lim59 isBcd else minR
+                    nxHr  :: Bit 8 = if nxSec == 0 && nxMin == 0 then incRtcField hrR lim23 isBcd else hrR
+                    almHit :: Bool = (nxSec == secAlm) && (nxMin == minAlm || minAlm == 0xFF) && (nxHr == hrAlm || hrAlm == 0xFF)
+                    cU :: Bit 8 = baseC0 | 0x10
+                in if almHit then cU | 0x20 else cU
+            nxC2 :: Bit 8 =
+              if ((nxC1[5:5] & regBR[5:5]) | (nxC1[4:4] & regBR[4:4])) == 1
+              then nxC1 | 0x80 else nxC1 & invert 0x80
+        if clrP0 then clrP0 := False else noAction
+        if wrP0 then action
+          wrP0 := False
+          let v :: Bit 8 = wrVal0
+              wIdx :: Bit 7 = wrIdx0
+          case wIdx of
+            0x00 -> secR   := v
+            0x01 -> secAlm := v
+            0x02 -> minR   := v
+            0x03 -> minAlm := v
+            0x04 -> hrR    := v
+            0x05 -> hrAlm  := v
+            0x0A -> regAR  := v
+            0x0B -> regBR  := v
+            _ ->
+              let a32 :: Bit 32 = zeroExtend wIdx
+                  nvIdx :: Bit (TLog nvramBytes) = truncate a32
+              in if a32 < fromInteger nBytes then (Vector.select nvram nvIdx) := v else noAction
+        else if regBR[7:7] == 0 then
+          if cntR + 1 >= divTop then action
+            let lim59 :: Bit 8 = if isBcd then 0x59 else 59
+                lim23 :: Bit 8 = if isBcd then 0x23 else 23
+                nxSec :: Bit 8 = incRtcField secR lim59 isBcd
+                nxMin :: Bit 8 = if nxSec == 0 then incRtcField minR lim59 isBcd else minR
+                nxHr  :: Bit 8 = if nxSec == 0 && nxMin == 0 then incRtcField hrR lim23 isBcd else hrR
+            cntR := 0
+            secR := nxSec
+            minR := nxMin
+            hrR  := nxHr
+          else
+            cntR := cntR + 1
+        else noAction
+        regCR := nxC2
+
+    interface
+      regs = rf
+      irq  = regCR[7:7] == 1
